@@ -150,12 +150,22 @@ alias z='zshz 2>&1'
 # alias gf='git fetch --all --prune'
 alias gcm='git commit -m'
 alias g='git'
+function remove_worktree_of_branch { # frees a branch that is checked out in another worktree
+	local worktree="$(git worktree list --porcelain | awk -v line="branch refs/heads/$1" '/^worktree /{path=substr($0,10)} $0==line {print path}')"
+	if [ -z "$worktree" ] || [ "$worktree" = "$(git rev-parse --show-toplevel)" ]; then
+		return 0
+	fi
+	echo "Removing worktree $worktree"
+	git worktree remove "$worktree"
+}
 function gch {
 	if [ $# -eq 0 ]; then
 		branch="$(git reflog | grep checkout | grep -o 'to .*$' | grep -o ' .*$' |	perl -ne 'print if ++$k{$_}==1' | fzf | tr -d '[:space:]')"
+		remove_worktree_of_branch "$branch" || return
 		git checkout "$branch"
 		return
 	fi
+	remove_worktree_of_branch "$1" || return
 	git checkout $@
 	echo git checkout $@ >> ~/.zsh_history
 }
@@ -484,10 +494,9 @@ add_path "$PNPM_HOME"
 source_if_exists "$HOME/.fzf.zsh"
 
 # dotnet
-add_path /usr/local/share/dotnet/dotnet
+add_path "$HOME/.dotnet"
 add_path "$HOME/.dotnet/tools"
-add_path ".vscode-dotnet-sdk/.dotnet"
-export DOTNET_ROOT=$HOME/.vscode-dotnet-sdk/.dotnet/dotnet
+export DOTNET_ROOT="$HOME/.dotnet"
 
 # android
 export ANDROID_HOME=$HOME/Library/Android/sdk
@@ -553,3 +562,26 @@ function fmthtml {
 export PATH=$(echo $PATH | awk -v RS=: -v ORS=: '!($0 in a) {a[$0]; print $0}' | sed 's/:$//')
 
 [ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
+
+watts() {
+  ioreg -rw0 -c AppleSmartBattery | awk '
+    function num(k) { return match(s, "\"" k "\"=[0-9]+") ? substr(s, RSTART + length(k) + 3, RLENGTH) + 0 : 0 }
+    function str(k) { return match(s, "\"" k "\"=\"[^\"]*\"") ? substr(s, RSTART + length(k) + 4, RLENGTH - length(k) - 5) : "" }
+    function mins(m) { return m >= 65535 ? "calculating" : sprintf("%dh %02dm", m / 60, m % 60) }
+    { s = s $0 }
+    END {
+      gsub(/ = /, "=", s)
+      a = num("Amperage"); if (a > 2^63) a -= 2^64
+      batt = num("Voltage") * a / 1e6
+      state = "idle"; eta = ""
+      if (batt > 0) { state = "charging"; eta = ", full in " mins(num("AvgTimeToFull")) }
+      if (batt < 0) { state = "draining"; eta = ", empty in " mins(num("AvgTimeToEmpty")) }
+      name = str("Name"); if (name == "") name = str("Description")
+      if (s ~ /"ExternalConnected"=Yes/) printf "Charger:      %s, %d W negotiated\n", name, num("Watts")
+      else printf "Charger:      not connected\n"
+      printf "Power in:     %5.1f W\n", num("SystemPowerIn") / 1000
+      printf "Laptop draw:  %5.1f W\n", num("SystemLoad") / 1000
+      printf "Battery:      %+5.1f W (%s)\n", batt, state
+      printf "Charge:       %d%%%s\n", num("CurrentCapacity"), eta
+    }'
+}
